@@ -2,9 +2,14 @@
 <html lang="de">
 <head>
   <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
   <title>Zinseszinsrechner</title>
   <style>
+    /* Mobil: kein Auto-Zoom beim Fokussieren von Feldern (iOS zoomt bei <16px), Seite bleibt auf Displaybreite */
+    html { -webkit-text-size-adjust: 100%; max-width: 100%; overflow-x: hidden; }
+    @media (pointer: coarse) {
+      input, select, textarea { font-size: 16px !important; }
+    }
     :root {
       --bg: #0b1220;
       --panel: #121b2e;
@@ -3770,7 +3775,7 @@
           ${ds.label}
         </span>
       `).join('') + (band ? `
-        <span class="legend-item" title="Dasselbe Szenario ohne Teamstruktur — das Minimum, das du mit deiner Strategie allein erwarten kannst. Die Fläche darüber ist der mögliche Team-Zugewinn.">
+        <span class="legend-item" title="Dasselbe Szenario ohne Team-Boni. Zusammengerechnete Mitglieder bleiben samt der Boni, die du durch sie erhältst, enthalten; alle anderen Empfehlungen zählen nicht — das Minimum, das du mit deiner Strategie erwarten kannst. Die Fläche darüber ist der mögliche Team-Zugewinn.">
           <span class="legend-dot" style="background:${hexToRgba(band.color, .5)}"></span>
           ${band.label}
         </span>` : '');
@@ -4002,22 +4007,20 @@
 
     renderScenarioSummaryTable(results);
 
-    // Untergrenze: dasselbe Szenario ohne Teamstruktur-Boni, mit derselben
-    // Strategie. Mitglieder mit "Mit meinem Investment zusammenrechnen"
-    // bleiben dabei Teil der Rechnung: ihre Monatszeilen kommen aus dem
-    // Hauptlauf (sie hängen nicht von meinen Boni ab) und werden auf meine
-    // Zeilen OHNE Team addiert — wie bei der oberen Linie.
+    // Untergrenze: dasselbe Szenario ohne Team-Boni, mit derselben
+    // Strategie. Zusammengerechnete Mitglieder (und die Boni, die ich durch
+    // sie erhalte) bleiben Teil der Rechnung; alle anderen Empfehlungen
+    // fallen komplett weg (siehe baselineTeamMembers()).
     const activeValues = activeScenario.values;
     const hasTeam = activeValues.investmentType === 'nextforrest'
       && Array.isArray(activeValues.nfTeamMembers) && activeValues.nfTeamMembers.length > 0;
     lastBaseline = null;
     if (hasTeam) {
-      const baseResult = runSimulation({ ...activeValues, nfTeamMembers: [] });
-      // `team` stammt aus dem Hauptlauf, nur damit buildCombinedRows() die
-      // zusammengerechneten Mitglieder findet; die Eigenzeilen sind die ohne
-      // Team. buildDerivedSeries() bekommt bewusst baseResult (ohne Team),
-      // damit kein Team-Bonus in die Rendite-Ansicht einfließt.
-      const baseCombined = buildCombinedRows(activeValues, { ...baseResult, rows: foldRow0IntoRow1(baseResult.rows), team: main.team });
+      const baseValues = { ...activeValues, nfTeamMembers: baselineTeamMembers(activeValues.nfTeamMembers) };
+      const baseResult = runSimulation(baseValues);
+      // Eigene Zeilen und Mitglieder stammen aus demselben Lauf: darin sind
+      // nur die zusammengerechneten Mitglieder aktiv, ihr Unterbau fehlt.
+      const baseCombined = buildCombinedRows(baseValues, { ...baseResult, rows: foldRow0IntoRow1(baseResult.rows) });
       const baseDerived = buildDerivedSeries(baseResult, baseCombined ? baseCombined.map(c => c.combined) : null);
       const baseSeries = (chartMode === 'rendite' ? baseDerived.rendite : baseDerived.invested)
         .filter(pt => pt.month >= 1);
@@ -4026,8 +4029,8 @@
         data: baseSeries,
         color: colorFor(activeIndex),
         currency: activeValues.currency,
-        name: `${activeScenario.name} ohne Team`,
-        label: `${activeScenario.name} ohne Team: ${fmt(baseLast, activeValues.currency)}`
+        name: `${activeScenario.name} ohne Team-Bonus`,
+        label: `${activeScenario.name} ohne Team-Bonus: ${fmt(baseLast, activeValues.currency)}`
       };
     }
 
@@ -4037,6 +4040,29 @@
 
     saveState();
     updateTableScrollHints();
+  }
+
+  // Team-Baum für die Linie "ohne Team": nur zusammengerechnete Mitglieder
+  // bleiben echt (ohne ihren Unterbau). Liegt eines unter einem nicht
+  // zusammengerechneten Mitglied, bleibt dieses als leerer Platzhalter ohne
+  // Kapital stehen, damit die Ebene gleich bleibt. Alle übrigen Zweige entfallen.
+  function baselineTeamMembers(list) {
+    const out = [];
+    (Array.isArray(list) ? list : []).forEach(m => {
+      if (m.mergeWithOwn) {
+        out.push({ ...m, children: baselineTeamMembers(m.children) });
+        return;
+      }
+      const kids = baselineTeamMembers(m.children);
+      if (!kids.length) return;
+      out.push({
+        ...m,
+        startCapital: 0, startCash: 0,
+        nfDepositStrategies: [], nfWithdrawalStrategies: [],
+        children: kids
+      });
+    });
+    return out;
   }
 
   function updateTableScrollHints() {
